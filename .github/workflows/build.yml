@@ -1,0 +1,352 @@
+name: Build keyboard
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Write source files
+        run: |
+          mkdir -p app/src/main/java/bn/banglish app/src/main/res/xml
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'bn.banglish'
+              compileSdk 34
+              defaultConfig { applicationId 'bn.banglish'; minSdk 24; targetSdk 34; versionCode 1; versionName '1.0' }
+              compileOptions { encoding 'UTF-8' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="Banglish Keyboard">
+              <activity android:name=".Main" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".Keys" android:exported="true" android:permission="android.permission.BIND_INPUT_METHOD">
+                <intent-filter><action android:name="android.view.InputMethod"/></intent-filter>
+                <meta-data android:name="android.view.im" android:resource="@xml/method"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/res/xml/method.xml <<'EOF'
+          <input-method xmlns:android="http://schemas.android.com/apk/res/android"/>
+          EOF
+          cat > app/src/main/java/bn/banglish/Main.java <<'EOF'
+          package bn.banglish;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.inputmethod.InputMethodManager;
+          import android.widget.*;
+
+          public class Main extends Activity {
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  LinearLayout l = new LinearLayout(this);
+                  l.setOrientation(LinearLayout.VERTICAL);
+                  l.setPadding(40, 160, 40, 40);
+                  Button on = new Button(this), pick = new Button(this);
+                  on.setText("১. কীবোর্ড চালু করুন");
+                  pick.setText("২. কীবোর্ড বেছে নিন");
+                  on.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)));
+                  pick.setOnClickListener(v -> ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker());
+                  EditText test = new EditText(this);
+                  test.setHint("৩. এখানে লিখে দেখুন");
+                  l.addView(on);
+                  l.addView(pick);
+                  l.addView(test);
+                  setContentView(l);
+              }
+          }
+          EOF
+          cat > app/src/main/java/bn/banglish/Keys.java <<'EOF'
+          package bn.banglish;
+          import android.graphics.drawable.*;
+          import android.inputmethodservice.InputMethodService;
+          import android.os.*;
+          import android.view.*;
+          import android.view.inputmethod.*;
+          import android.widget.*;
+
+          public class Keys extends InputMethodService {
+              static final String KARS = "া ি ী ু ূ ৃ ে ৈ ো ৌ", VOWELS = "অ আ ই ঈ উ ঊ এ ঐ ও ঔ";
+              static final String[][] PAGES = {
+                  {"ক খ গ ঘ ঙ চ ছ জ ঝ ঞ", "ট ঠ ড ঢ ণ ত থ দ ধ ন", "প ফ ব ভ ম য র ল শ ষ"},
+                  {"1 2 3 4 5 6 7 8 9 0", "@ # ৳ _ & - + ( ) /", "* \" ' : ; ! ? . % ="}
+              };
+              final StringBuilder buf = new StringBuilder();
+              final Handler handler = new Handler(Looper.getMainLooper());
+              final Runnable repeat = new Runnable() {
+                  public void run() { erase(); handler.postDelayed(this, 60); }
+              };
+              LinearLayout root;
+              TextView preview;
+              int page = 0;
+
+              public View onCreateInputView() {
+                  root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(0xFF4A4D52);
+                  root.setPadding(4, 4, 4, 24);
+                  draw();
+                  return root;
+              }
+
+              boolean afterConsonant() {
+                  if (buf.length() == 0) return false;
+                  char c = buf.charAt(buf.length() - 1);
+                  return (c >= '\u0995' && c <= '\u09B9') || c == '\u09BC' || (c >= '\u09DC' && c <= '\u09DF');
+              }
+
+              void draw() {
+                  handler.removeCallbacks(repeat);
+                  root.removeAllViews();
+                  preview = new TextView(this);
+                  preview.setTextSize(18);
+                  preview.setTextColor(0xFFA8C7FA);
+                  preview.setPadding(24, 8, 24, 8);
+                  preview.setText(buf);
+                  root.addView(preview);
+                  if (page == 0) {
+                      LinearLayout top = row();
+                      for (String k : (afterConsonant() ? KARS : VOWELS).split(" ")) letter(top, k).setTextColor(0xFF80CBC4);
+                  }
+                  for (String line : PAGES[page]) {
+                      LinearLayout r = row();
+                      for (String k : line.split(" ")) letter(r, k);
+                  }
+                  LinearLayout e = row();
+                  if (page == 0) {
+                      for (String k : "স হ ড় ঢ় য়".split(" ")) letter(e, k);
+                      hold(letter(e, "ৎ"), "ঃ");
+                      hold(letter(e, "্য"), "ঁ");
+                      letter(e, afterConsonant() ? "ৃ" : "ঋ").setTextColor(0xFF80CBC4);
+                      hold(letter(e, "্"), "ং");
+                  }
+                  eraser(key(e, "⌫", page == 0 ? 1 : 10, true, null));
+                  LinearLayout r = row();
+                  key(r, page == 1 ? "কখগ" : "?১২৩", 1.5f, true, () -> { page = 1 - page; draw(); });
+                  letter(r, ",");
+                  key(r, "🌐", 1, true, () -> ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker());
+                  key(r, "বাংলা", 4, false, () -> { commit(); getCurrentInputConnection().commitText(" ", 1); draw(); });
+                  hold(letter(r, "।"), "?");
+                  TextView enter = key(r, "↵", 1.5f, true, () -> { commit(); if (!sendDefaultEditorAction(true)) sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER); draw(); });
+                  enter.setBackground(shape(0xFF80CBC4));
+                  enter.setTextColor(0xFF00332E);
+              }
+
+              void hold(TextView b, String other) {
+                  b.setOnLongClickListener(v -> { buzz(v); type(other); return true; });
+              }
+
+              void buzz(View v) {
+                  v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+              }
+
+              LinearLayout row() {
+                  LinearLayout r = new LinearLayout(this);
+                  root.addView(r);
+                  return r;
+              }
+
+              TextView letter(LinearLayout r, String k) {
+                  return key(r, k, 1, false, () -> type(k));
+              }
+
+              GradientDrawable shape(int color) {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(color);
+                  g.setCornerRadius(16);
+                  return g;
+              }
+
+              TextView key(LinearLayout r, String label, float weight, boolean dark, Runnable action) {
+                  TextView b = new TextView(this);
+                  b.setText(label);
+                  b.setTextColor(0xFFE3E3E3);
+                  b.setTextSize(label.length() > 6 ? 14 : 21);
+                  b.setGravity(Gravity.CENTER);
+                  StateListDrawable bg = new StateListDrawable();
+                  bg.addState(new int[]{android.R.attr.state_pressed}, shape(0xFF6B6E74));
+                  bg.addState(new int[]{}, shape(dark ? 0xFF5A5D63 : 0xFF72757B));
+                  b.setBackground(bg);
+                  b.setClickable(true);
+                  b.setOnTouchListener((v, ev) -> {
+                      if (ev.getAction() == MotionEvent.ACTION_DOWN) buzz(v);
+                      return false;
+                  });
+                  if (action != null) b.setOnClickListener(v -> action.run());
+                  int h = (int) (48 * getResources().getDisplayMetrics().density);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, h, weight);
+                  lp.setMargins(5, 6, 5, 6);
+                  r.addView(b, lp);
+                  return b;
+              }
+
+              void eraser(TextView b) {
+                  b.setOnTouchListener((v, e) -> {
+                      int a = e.getAction();
+                      if (a == MotionEvent.ACTION_DOWN) {
+                          v.setPressed(true);
+                          buzz(v);
+                          erase();
+                          handler.postDelayed(repeat, 400);
+                      } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                          v.setPressed(false);
+                          handler.removeCallbacks(repeat);
+                          draw();
+                      }
+                      return true;
+                  });
+              }
+
+              void type(String k) {
+                  char c = k.charAt(0);
+                  if (c >= '\u0981' && c <= '\u09FF' && c != '\u09F3') {
+                      buf.append(k);
+                      show();
+                  } else {
+                      commit();
+                      getCurrentInputConnection().commitText(k.equals("।") ? "." : k, 1);
+                  }
+                  draw();
+              }
+
+              void show() {
+                  preview.setText(buf);
+                  getCurrentInputConnection().setComposingText(Banglish.convert(buf.toString()), 1);
+              }
+
+              void erase() {
+                  if (buf.length() > 0) {
+                      buf.setLength(buf.length() - 1);
+                      show();
+                  } else sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL);
+              }
+
+              void commit() {
+                  getCurrentInputConnection().finishComposingText();
+                  reset();
+              }
+
+              void reset() {
+                  buf.setLength(0);
+                  if (preview != null) preview.setText("");
+              }
+
+              public void onStartInput(EditorInfo info, boolean restarting) {
+                  super.onStartInput(info, restarting);
+                  reset();
+                  if (root != null) draw();
+              }
+
+              public void onUpdateSelection(int a, int b, int start, int end, int cs, int ce) {
+                  super.onUpdateSelection(a, b, start, end, cs, ce);
+                  if (buf.length() > 0 && !Banglish.convert(buf.toString()).isEmpty() && (start != ce || end != ce)) {
+                      InputConnection ic = getCurrentInputConnection();
+                      if (ic != null) ic.finishComposingText();
+                      reset();
+                      draw();
+                  }
+              }
+          }
+          EOF
+          cat > app/src/main/java/bn/banglish/Banglish.java <<'EOF'
+          package bn.banglish;
+          import java.text.Normalizer;
+          import java.util.*;
+
+          class Banglish {
+              static final Map<String, String> C = map("ক:k খ:kh গ:g ঘ:gh ঙ:ng চ:ch ছ:ch জ:j ঝ:jh ঞ:n ট:t ঠ:th ড:d ঢ:dh ণ:n ত:t থ:th দ:d ধ:dh ন:n প:p ফ:f ব:b ভ:bh ম:m য:j র:r ল:l শ:sh ষ:sh স:s হ:h \u09DC:r \u09DD:rh \u09DF:y");
+              static final Map<String, String> V = map("অ:o আ:a ই:i ঈ:i উ:u ঊ:u ঋ:ri এ:e ঐ:oi ও:o ঔ:ou ং:ng ৎ:t");
+              static final Map<String, String> K = map("া:a ি:i ী:i ু:u ূ:u ৃ:ri ে:e ৈ:oi ো:o ৌ:ou");
+              static final Map<String, String> W = map(fix("আছ:acho করছ:korcho যাচ্ছ:jaccho হচ্ছে:hocche আমাকে:amake ভালো:bhalo এখন:ekhon এত:eto কত:koto বড়:boro ছোট:choto আজ:aj হয়:hoy"));
+
+              static Map<String, String> map(String s) {
+                  Map<String, String> m = new HashMap<>();
+                  for (String p : s.split(" ")) {
+                      String[] a = p.split(":");
+                      m.put(a[0], a[1]);
+                  }
+                  return m;
+              }
+
+              static String fix(String s) {
+                  return Normalizer.normalize(s, Normalizer.Form.NFC)
+                      .replace("ড\u09BC", "\u09DC").replace("ঢ\u09BC", "\u09DD").replace("য\u09BC", "\u09DF");
+              }
+
+              static class Unit {
+                  String c = "", v = null, t = null;
+              }
+
+              static String at(String w, int i) {
+                  return i < w.length() ? w.substring(i, i + 1) : "";
+              }
+
+              static String convert(String input) {
+                  String w = fix(input);
+                  if (W.containsKey(w)) return W.get(w);
+                  List<Unit> u = new ArrayList<>();
+                  for (int i = 0; i < w.length(); i++) {
+                      String ch = at(w, i);
+                      Unit x = new Unit();
+                      if (C.containsKey(ch)) {
+                          x.c = ch;
+                          while (at(w, i + 1).equals("্") && C.containsKey(at(w, i + 2))) {
+                              x.c += at(w, i + 2);
+                              i += 2;
+                          }
+                          if (K.containsKey(at(w, i + 1))) x.v = K.get(at(w, ++i));
+                          else if (at(w, i + 1).equals("্")) { x.v = ""; i++; }
+                      } else x.t = V.containsKey(ch) ? V.get(ch) : "";
+                      u.add(x);
+                  }
+                  StringBuilder out = new StringBuilder();
+                  for (int i = 0; i < u.size(); i++) {
+                      Unit x = u.get(i);
+                      if (x.t != null) { out.append(x.t); continue; }
+                      String first = C.get(x.c.substring(0, 1));
+                      String second = x.c.length() == 2 ? x.c.substring(1) : "";
+                      if (x.c.equals("কষ")) out.append(i > 0 ? "kkh" : "kh");
+                      else if (x.c.equals("জঞ")) out.append(i > 0 ? "gg" : "g");
+                      else if (second.equals("য") || (second.equals("ব") && !x.c.startsWith("ম") && !x.c.startsWith("ব")))
+                          out.append(i > 0 ? first + first.charAt(0) : first);
+                      else for (char c : x.c.toCharArray()) out.append(C.get(String.valueOf(c)));
+                      String v = x.v;
+                      if (v == null) {
+                          Unit n = i + 1 < u.size() ? u.get(i + 1) : null;
+                          if (n == null) v = u.size() == 1 || x.c.length() > 1 || x.c.equals("হ") ? "o" : "";
+                          else if (i > 0 && x.c.length() == 1 && !x.c.equals("\u09DF") && n.t == null
+                                  && n.c.length() == 1 && n.v != null && !n.v.isEmpty()
+                                  && !"".equals(u.get(i - 1).v)) v = "";
+                          else v = "o";
+                      }
+                      out.append(v);
+                  }
+                  return out.toString();
+              }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: banglish-keyboard
+          path: app/build/outputs/apk/debug/app-debug.apk
